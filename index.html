@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <title>JRA レース頭数・節数 検索</title>
+  <style>
+    body { font-family: sans-serif; margin: 24px; color: #222; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; margin: 16px 0; align-items: end; }
+    label { display: flex; flex-direction: column; font-size: 13px; gap: 4px; }
+    select, input { padding: 6px 10px; font-size: 14px; }
+    .cond-box { margin: 12px 0; padding: 10px 14px; background: #f0f4f8; border-left: 4px solid #2b6cb0; font-size: 15px; font-weight: bold; }
+    .cards { display: flex; gap: 16px; margin: 16px 0; flex-wrap: wrap; }
+    .card { border: 1px solid #ccc; border-radius: 6px; padding: 12px 18px; min-width: 140px; }
+    .card .val { font-size: 22px; font-weight: bold; margin-top: 4px; }
+    table { border-collapse: collapse; width: 100%; margin-top: 12px; font-size: 14px; }
+    th, td { border: 1px solid #ddd; padding: 6px 10px; text-align: left; }
+    th { background: #f5f5f5; }
+  </style>
+</head>
+<body>
+  <h2>JRA レース頭数・節数 検索</h2>
+  <div>
+    <label>CSVファイルを選択
+      <input type="file" id="csvFile" accept=".csv" />
+    </label>
+  </div>
+
+  <div class="row" id="filters" style="display:none;">
+    <label>開催日
+      <select id="selDate"></select>
+    </label>
+    <label>競馬場
+      <select id="selVenue"></select>
+    </label>
+    <label>レース番号（レース名 / 距離 / 限定）
+      <select id="selRace"></select>
+    </label>
+  </div>
+
+  <div class="cond-box" id="condBox" style="display:none;">レース条件：-</div>
+
+  <div class="cards" id="summary" style="display:none;">
+    <div class="card"><div>出馬表頭数</div><div class="val" id="cntAll">-</div></div>
+    <div class="card"><div>実出走頭数（異常0）</div><div class="val" id="cntRan">-</div></div>
+    <div class="card"><div>平均あき節数</div><div class="val" id="avgSetsu">-</div></div>
+  </div>
+
+  <table id="resultTable" style="display:none;">
+    <thead>
+      <tr>
+        <th>馬番</th><th>馬名</th><th>厩舎名</th><th>確定着順</th><th>節</th><th>前走日</th><th>前走着順</th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+
+  <script>
+    const VENUE_MAP = {
+      "01":"札幌","02":"函館","03":"福島","04":"新潟","05":"東京",
+      "06":"中山","07":"中京","08":"京都","09":"阪神","10":"小倉"
+    };
+
+    let rowsData = [];
+    let setsuMap = {};
+
+    function parseCSVLine(line) {
+      const res = [];
+      let cur = "", inQ = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '"') {
+          if (inQ && line[i+1] === '"') { cur += '"'; i++; }
+          else inQ = !inQ;
+        } else if (ch === ',' && !inQ) {
+          res.push(cur); cur = "";
+        } else cur += ch;
+      }
+      res.push(cur);
+      return res;
+    }
+
+    function normalizeRaceId(val) {
+      const s = (val || "").trim();
+      if (!s) return "";
+      if (/^[+-]?\d+(\.\d+)?[eE][+-]?\d+$/.test(s)) {
+        const num = Number(s);
+        if (Number.isFinite(num)) {
+          return Math.round(num).toString();
+        }
+      }
+      return s;
+    }
+
+    function toFullWidthNum(str) {
+      return (str || "").replace(/[0-9]/g, d => String.fromCharCode(d.charCodeAt(0) + 0xFEE0));
+    }
+
+    function formatHorseWithAge(horseName, rawAge) {
+      const name = (horseName || "").trim() || "-";
+      const parts = (rawAge || "").split(",").map(s => s.trim()).filter(Boolean);
+      if (parts.length === 0) return name;
+      const sex = parts[0] || "";
+      const ageFw = toFullWidthNum(parts[1] || "");
+      const label = `${sex}${ageFw}`;
+      return label ? `${name} ${label}` : name;
+    }
+
+    function formatRaceCondition(rawCond, rawDist, raceName, rawLimit) {
+      const nameVal = (raceName || "").trim();
+      const distDirect = (rawDist || "").trim();
+      const limitDirect = (rawLimit || "").trim();
+      const parts = (rawCond || "").split(",").map(s => s.trim()).filter(Boolean);
+
+      let distVal = "";
+      if (distDirect) {
+        distVal = /m$/i.test(distDirect) || /(芝|ダ|ダート|障)/.test(distDirect)
+          ? distDirect
+          : `${distDirect}m`;
+      } else if (parts.length >= 2) {
+        const track = parts[0] || "";
+        const distNum = parts[1] || "";
+        const distLabel = distNum ? (/m$/i.test(distNum) ? distNum : `${distNum}m`) : "";
+        distVal = track && distLabel ? `${track}${distLabel}` : (track || distLabel);
+      } else if (parts.length === 1 && /(芝|ダ|ダート|障|\d{3,4}m?)/.test(parts[0])) {
+        distVal = parts[0];
+      }
+
+      const limits = [];
+      if (limitDirect) limits.push(limitDirect);
+      if (parts.length >= 3) limits.push(...parts.slice(2));
+      const limitMatch = nameVal.match(/(国際|混合|混|牝\*?|牡|セン|限定|若手|見習)/g);
+      if (limitMatch) {
+        for (const m of limitMatch) {
+          if (!limits.includes(m)) limits.push(m);
+        }
+      }
+      const limitVal = limits.join(" / ");
+
+      return [nameVal, distVal, limitVal].filter(Boolean).join(" ") || "-";
+    }
+
+    function formatTrainer(rawTrainer) {
+      if (!rawTrainer) return "-";
+      const cleaned = rawTrainer.replace(/^\*?,?/, "").replace(/,\s*/g, " ").trim();
+      return cleaned || rawTrainer.trim();
+    }
+
+    function fmtDate(yyyymmdd) {
+      if (!yyyymmdd || yyyymmdd.length < 8) return "";
+      return `${yyyymmdd.slice(0,4)}-${yyyymmdd.slice(4,6)}-${yyyymmdd.slice(6,8)}`;
+    }
+
+    function findClosestDateOneYearAgo(dateStrs) {
+      if (!dateStrs.length) return "";
+      const now = new Date();
+      const target = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate()).getTime();
+      let bestDate = dateStrs[0];
+      let bestDiff = Infinity;
+      for (const d of dateStrs) {
+        const t = new Date(`${d}T00:00:00`).getTime();
+        if (Number.isNaN(t)) continue;
+        const diff = Math.abs(t - target);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestDate = d;
+        }
+      }
+      return bestDate;
+    }
+
+    function buildSetsuMap(dateStrs) {
+      const uniq = Array.from(new Set(dateStrs.filter(d => d && d.length === 8))).sort();
+      const map = {};
+      let idx = 1, prev = null;
+      for (const d of uniq) {
+        const dt = new Date(`${d.slice(0,4)}-${d.slice(4,6)}-${d.slice(6,8)}T00:00:00`);
+        if (prev) {
+          const diffDays = (dt - prev) / (1000 * 60 * 60 * 24);
+          const prevMon = new Date(prev); prevMon.setDate(prev.getDate() - ((prev.getDay() + 6) % 7));
+          const curMon = new Date(dt); curMon.setDate(dt.getDate() - ((dt.getDay() + 6) % 7));
+          const crossWeek = prevMon.getTime() !== curMon.getTime();
+          if (diffDays > 3 || (crossWeek && diffDays >= 2)) idx++;
+        }
+        map[d] = idx;
+        prev = dt;
+      }
+      return map;
+    }
+
+    document.getElementById("csvFile").addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const text = ev.target.result;
+        const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
+        if (lines.length < 2) return;
+        const headers = parseCSVLine(lines[0]).map(h => h.trim());
+        const idxRaceNoHorse = headers.indexOf("レースID(新/馬番無)");
+        const idxRaceFull = headers.indexOf("レースID(新)");
+        const idxPrevRace = headers.indexOf("前走レースID(新)");
+        const idxPrevRank = headers.indexOf("前走確定着順");
+        const idxRank = headers.indexOf("確定着順");
+        const idxErr = headers.indexOf("異常コード");
+        const idxHorseName = headers.indexOf("馬名");
+        const idxAge = headers.indexOf("年齢");
+        const idxTrainer = headers.indexOf("厩舎名");
+        const idxCond = headers.indexOf("レース条件");
+        const idxDist = headers.indexOf("距離");
+        const idxRaceName = headers.indexOf("レース名");
+        const idxLimit = headers.indexOf("限定");
+
+        const parsed = [];
+        for (let i = 1; i < lines.length; i++) {
+          const cols = parseCSVLine(lines[i]);
+          const rNoH = normalizeRaceId(cols[idxRaceNoHorse]);
+          const rFull = normalizeRaceId(cols[idxRaceFull]);
+          const rPrev = normalizeRaceId(cols[idxPrevRace]);
+          const dRaw = rNoH.slice(0, 8);
+          const vCode = rNoH.slice(8, 10);
+          const rNumRaw = rNoH.slice(14, 16);
+
+          const condText = formatRaceCondition(
+            idxCond !== -1 ? cols[idxCond] : "",
+            idxDist !== -1 ? cols[idxDist] : "",
+            idxRaceName !== -1 ? cols[idxRaceName] : "",
+            idxLimit !== -1 ? cols[idxLimit] : ""
+          );
+
+          const prevDateRaw = rPrev.slice(0, 8);
+          const prevDateStr = fmtDate(prevDateRaw);
+          const prevRankRaw = idxPrevRank !== -1 ? (cols[idxPrevRank] || "").trim() : "";
+
+          parsed.push({
+            dateRaw: dRaw,
+            dateStr: fmtDate(dRaw),
+            venue: VENUE_MAP[vCode] || vCode,
+            raceLabel: /^\d+$/.test(rNumRaw) ? `${parseInt(rNumRaw, 10)}R` : rNumRaw,
+            horseNo: rFull.slice(16, 18),
+            horseName: formatHorseWithAge(
+              idxHorseName !== -1 ? cols[idxHorseName] : "",
+              idxAge !== -1 ? cols[idxAge] : ""
+            ),
+            trainerName: idxTrainer !== -1 ? formatTrainer(cols[idxTrainer]) : "-",
+            prevDateRaw,
+            prevDateStr,
+            prevRank: prevDateStr ? (prevRankRaw || "-") : "-",
+            rank: (cols[idxRank] || "").trim(),
+            errCode: (cols[idxErr] || "").trim(),
+            condText
+          });
+        }
+        setsuMap = buildSetsuMap(parsed.map(r => r.dateRaw));
+        rowsData = parsed.map(r => {
+          const curS = setsuMap[r.dateRaw];
+          const prevS = setsuMap[r.prevDateRaw];
+          const diffS = (curS && prevS) ? (curS - prevS - 1) : null;
+          return { ...r, curSetsu: curS || "", prevSetsu: prevS || "", diffSetsu: diffS };
+        });
+        initDateSelect();
+      };
+      reader.readAsText(file, "shift_jis");
+    });
+
+    function initDateSelect() {
+      const dates = Array.from(new Set(rowsData.map(r => r.dateStr).filter(Boolean))).sort();
+      const sel = document.getElementById("selDate");
+      sel.innerHTML = dates.map(d => `<option value="${d}">${d}</option>`).join("");
+      if (dates.length) {
+        sel.value = findClosestDateOneYearAgo(dates);
+      }
+      document.getElementById("filters").style.display = "flex";
+      sel.onchange = initVenueSelect;
+      initVenueSelect();
+    }
+
+    function initVenueSelect() {
+      const d = document.getElementById("selDate").value;
+      const order = Object.values(VENUE_MAP);
+      const venues = Array.from(new Set(rowsData.filter(r => r.dateStr === d).map(r => r.venue)))
+        .sort((a, b) => (order.indexOf(a) === -1 ? 99 : order.indexOf(a)) - (order.indexOf(b) === -1 ? 99 : order.indexOf(b)));
+      const sel = document.getElementById("selVenue");
+      sel.innerHTML = venues.map(v => `<option value="${v}">${v}</option>`).join("");
+      sel.onchange = initRaceSelect;
+      initRaceSelect();
+    }
+
+    function initRaceSelect() {
+      const d = document.getElementById("selDate").value;
+      const v = document.getElementById("selVenue").value;
+      const raceMap = new Map();
+      for (const row of rowsData) {
+        if (row.dateStr === d && row.venue === v && row.raceLabel) {
+          if (!raceMap.has(row.raceLabel)) {
+            raceMap.set(row.raceLabel, row.condText || "");
+          }
+        }
+      }
+      const races = Array.from(raceMap.entries())
+        .sort((a, b) => parseInt(a[0], 10) - parseInt(b[0], 10));
+      const sel = document.getElementById("selRace");
+      sel.innerHTML = races.map(([rLabel, cond]) => {
+        const text = cond && cond !== "-" ? `${rLabel}：${cond}` : rLabel;
+        return `<option value="${rLabel}">${text}</option>`;
+      }).join("");
+      if (races.length) {
+        const firstRace = races.find(([rLabel]) => rLabel === "1R");
+        sel.value = firstRace ? firstRace[0] : races[0][0];
+      }
+      sel.onchange = renderRace;
+      renderRace();
+    }
+
+    function renderRace() {
+      const d = document.getElementById("selDate").value;
+      const v = document.getElementById("selVenue").value;
+      const r = document.getElementById("selRace").value;
+      const list = rowsData
+        .filter(x => x.dateStr === d && x.venue === v && x.raceLabel === r)
+        .sort((a, b) => parseInt(a.horseNo, 10) - parseInt(b.horseNo, 10));
+
+      const ran = list.filter(x => x.errCode === "0").length;
+      const validDiffs = list.map(x => x.diffSetsu).filter(x => typeof x === "number" && !Number.isNaN(x));
+      const avg = validDiffs.length ? (validDiffs.reduce((a, b) => a + b, 0) / validDiffs.length).toFixed(2) + "節" : "-";
+
+      const condVal = (list.find(x => x.condText)?.condText) || "-";
+      const condBox = document.getElementById("condBox");
+      condBox.textContent = `レース条件：${condVal}`;
+      condBox.style.display = "block";
+
+      document.getElementById("cntAll").textContent = `${list.length} 頭`;
+      document.getElementById("cntRan").textContent = `${ran} 頭`;
+      document.getElementById("avgSetsu").textContent = avg;
+      document.getElementById("summary").style.display = "flex";
+
+      const tbody = document.querySelector("#resultTable tbody");
+      tbody.innerHTML = list.map(x => `
+        <tr>
+          <td>${x.horseNo}</td>
+          <td>${x.horseName}</td>
+          <td>${x.trainerName}</td>
+          <td>${x.rank}</td>
+          <td>${x.diffSetsu !== null ? `(${x.diffSetsu})` : "-"}</td>
+          <td>${x.prevDateStr}</td>
+          <td>${x.prevRank}</td>
+        </tr>
+      `).join("");
+      document.getElementById("resultTable").style.display = "table";
+    }
+  </script>
+</body>
+</html>
