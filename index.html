@@ -2,28 +2,121 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>JRA レース頭数・節数 検索</title>
   <style>
-    body { font-family: sans-serif; margin: 24px; color: #222; }
-    .row { display: flex; gap: 12px; flex-wrap: wrap; margin: 16px 0; align-items: end; }
-    label { display: flex; flex-direction: column; font-size: 13px; gap: 4px; }
-    select, input { padding: 6px 10px; font-size: 14px; }
-    .cond-box { margin: 12px 0; padding: 10px 14px; background: #f0f4f8; border-left: 4px solid #2b6cb0; font-size: 15px; font-weight: bold; }
-    .cards { display: flex; gap: 16px; margin: 16px 0; flex-wrap: wrap; }
-    .card { border: 1px solid #ccc; border-radius: 6px; padding: 12px 18px; min-width: 140px; }
-    .card .val { font-size: 22px; font-weight: bold; margin-top: 4px; }
-    table { border-collapse: collapse; width: 100%; margin-top: 12px; font-size: 14px; }
-    th, td { border: 1px solid #ddd; padding: 6px 10px; text-align: left; }
-    th { background: #f5f5f5; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: sans-serif;
+      margin: 16px;
+      color: #222;
+      line-height: 1.5;
+    }
+    h2 {
+      font-size: 20px;
+      margin: 0 0 12px;
+    }
+    .status-bar {
+      font-size: 12px;
+      color: #555;
+      margin: 8px 0 12px;
+      word-break: break-all;
+    }
+    .row {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin: 12px 0;
+      align-items: end;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      font-size: 13px;
+      gap: 4px;
+      width: 100%;
+      max-width: 420px;
+    }
+    select, input[type="file"] {
+      padding: 8px 10px;
+      font-size: 15px;
+      width: 100%;
+      max-width: 100%;
+      border: 1px solid #bbb;
+      border-radius: 6px;
+      background: #fff;
+    }
+    .cond-box {
+      margin: 12px 0;
+      padding: 10px 14px;
+      background: #f0f4f8;
+      border-left: 4px solid #2b6cb0;
+      font-size: 14px;
+      font-weight: bold;
+      word-break: break-word;
+    }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin: 12px 0;
+    }
+    .card {
+      border: 1px solid #ccc;
+      border-radius: 6px;
+      padding: 10px 12px;
+      background: #fff;
+    }
+    .card > div:first-child {
+      font-size: 12px;
+      color: #555;
+    }
+    .card .val {
+      font-size: 20px;
+      font-weight: bold;
+      margin-top: 4px;
+    }
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      border: 1px solid #ddd;
+      border-radius: 6px;
+      margin-top: 12px;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      min-width: 620px;
+      font-size: 13px;
+    }
+    th, td {
+      border: 1px solid #e2e2e2;
+      padding: 7px 9px;
+      text-align: left;
+      white-space: nowrap;
+    }
+    th {
+      background: #f5f5f5;
+      position: sticky;
+      top: 0;
+    }
+    @media (min-width: 768px) {
+      body { margin: 24px; }
+      label { width: auto; min-width: 220px; }
+      .cards { display: flex; flex-wrap: wrap; gap: 16px; }
+      .card { min-width: 150px; padding: 12px 18px; }
+    }
   </style>
 </head>
 <body>
   <h2>JRA レース頭数・節数 検索</h2>
   <div>
-    <label>CSVファイルを選択
+    <label>CSVファイルを選択（自動読込失敗時・差替用）
       <input type="file" id="csvFile" accept=".csv" />
     </label>
   </div>
+  <div class="status-bar" id="statusBar">データ読込中...</div>
 
   <div class="row" id="filters" style="display:none;">
     <label>開催日
@@ -45,16 +138,19 @@
     <div class="card"><div>平均あき節数</div><div class="val" id="avgSetsu">-</div></div>
   </div>
 
-  <table id="resultTable" style="display:none;">
-    <thead>
-      <tr>
-        <th>馬番</th><th>馬名</th><th>厩舎名</th><th>確定着順</th><th>節</th><th>前走日</th><th>前走着順</th>
-      </tr>
-    </thead>
-    <tbody></tbody>
-  </table>
+  <div class="table-wrap" id="tableWrap" style="display:none;">
+    <table id="resultTable">
+      <thead>
+        <tr>
+          <th>馬番</th><th>馬名</th><th>厩舎名</th><th>確定着順</th><th>節</th><th>前走日</th><th>前走着順</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
 
   <script>
+    const CSV_URL = "./data.csv";
     const VENUE_MAP = {
       "01":"札幌","02":"函館","03":"福島","04":"新潟","05":"東京",
       "06":"中山","07":"中京","08":"京都","09":"阪神","10":"小倉"
@@ -62,6 +158,10 @@
 
     let rowsData = [];
     let setsuMap = {};
+
+    function setStatus(msg) {
+      document.getElementById("statusBar").textContent = msg;
+    }
 
     function parseCSVLine(line) {
       const res = [];
@@ -187,78 +287,98 @@
       return map;
     }
 
+    function applyCsvText(text, sourceLabel = "CSV") {
+      const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
+      if (lines.length < 2) {
+        setStatus(`${sourceLabel}：データ行が見つかりませんでした。`);
+        return;
+      }
+      const headers = parseCSVLine(lines[0]).map(h => h.trim());
+      const idxRaceNoHorse = headers.indexOf("レースID(新/馬番無)");
+      const idxRaceFull = headers.indexOf("レースID(新)");
+      const idxPrevRace = headers.indexOf("前走レースID(新)");
+      const idxPrevRank = headers.indexOf("前走確定着順");
+      const idxRank = headers.indexOf("確定着順");
+      const idxErr = headers.indexOf("異常コード");
+      const idxHorseName = headers.indexOf("馬名");
+      const idxAge = headers.indexOf("年齢");
+      const idxTrainer = headers.indexOf("厩舎名");
+      const idxCond = headers.indexOf("レース条件");
+      const idxDist = headers.indexOf("距離");
+      const idxRaceName = headers.indexOf("レース名");
+      const idxLimit = headers.indexOf("限定");
+
+      const parsed = [];
+      for (let i = 1; i < lines.length; i++) {
+        const cols = parseCSVLine(lines[i]);
+        const rNoH = normalizeRaceId(cols[idxRaceNoHorse]);
+        const rFull = normalizeRaceId(cols[idxRaceFull]);
+        const rPrev = normalizeRaceId(cols[idxPrevRace]);
+        const dRaw = rNoH.slice(0, 8);
+        const vCode = rNoH.slice(8, 10);
+        const rNumRaw = rNoH.slice(14, 16);
+
+        const condText = formatRaceCondition(
+          idxCond !== -1 ? cols[idxCond] : "",
+          idxDist !== -1 ? cols[idxDist] : "",
+          idxRaceName !== -1 ? cols[idxRaceName] : "",
+          idxLimit !== -1 ? cols[idxLimit] : ""
+        );
+
+        const prevDateRaw = rPrev.slice(0, 8);
+        const prevDateStr = fmtDate(prevDateRaw);
+        const prevRankRaw = idxPrevRank !== -1 ? (cols[idxPrevRank] || "").trim() : "";
+
+        parsed.push({
+          dateRaw: dRaw,
+          dateStr: fmtDate(dRaw),
+          venue: VENUE_MAP[vCode] || vCode,
+          raceLabel: /^\d+$/.test(rNumRaw) ? `${parseInt(rNumRaw, 10)}R` : rNumRaw,
+          horseNo: rFull.slice(16, 18),
+          horseName: formatHorseWithAge(
+            idxHorseName !== -1 ? cols[idxHorseName] : "",
+            idxAge !== -1 ? cols[idxAge] : ""
+          ),
+          trainerName: idxTrainer !== -1 ? formatTrainer(cols[idxTrainer]) : "-",
+          prevDateRaw,
+          prevDateStr,
+          prevRank: prevDateStr ? (prevRankRaw || "-") : "-",
+          rank: (cols[idxRank] || "").trim(),
+          errCode: (cols[idxErr] || "").trim(),
+          condText
+        });
+      }
+      setsuMap = buildSetsuMap(parsed.map(r => r.dateRaw));
+      rowsData = parsed.map(r => {
+        const curS = setsuMap[r.dateRaw];
+        const prevS = setsuMap[r.prevDateRaw];
+        const diffS = (curS && prevS) ? (curS - prevS - 1) : null;
+        return { ...r, curSetsu: curS || "", prevSetsu: prevS || "", diffSetsu: diffS };
+      });
+
+      const nowStr = new Date().toLocaleString("ja-JP");
+      setStatus(`読込完了（${sourceLabel} / ${rowsData.length}件 / 確認: ${nowStr}）`);
+      initDateSelect();
+    }
+
+    async function loadCsvFromServer(url = CSV_URL) {
+      try {
+        const res = await fetch(`${url}?v=${Date.now()}`, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const buf = await res.arrayBuffer();
+        const text = new TextDecoder("shift_jis").decode(buf);
+        applyCsvText(text, url);
+      } catch (err) {
+        console.warn("自動読み込みに失敗:", err);
+        setStatus("自動読込できませんでした。上の「CSVファイルを選択」から読み込んでください。");
+      }
+    }
+
     document.getElementById("csvFile").addEventListener("change", (e) => {
       const file = e.target.files[0];
       if (!file) return;
       const reader = new FileReader();
-      reader.onload = (ev) => {
-        const text = ev.target.result;
-        const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
-        if (lines.length < 2) return;
-        const headers = parseCSVLine(lines[0]).map(h => h.trim());
-        const idxRaceNoHorse = headers.indexOf("レースID(新/馬番無)");
-        const idxRaceFull = headers.indexOf("レースID(新)");
-        const idxPrevRace = headers.indexOf("前走レースID(新)");
-        const idxPrevRank = headers.indexOf("前走確定着順");
-        const idxRank = headers.indexOf("確定着順");
-        const idxErr = headers.indexOf("異常コード");
-        const idxHorseName = headers.indexOf("馬名");
-        const idxAge = headers.indexOf("年齢");
-        const idxTrainer = headers.indexOf("厩舎名");
-        const idxCond = headers.indexOf("レース条件");
-        const idxDist = headers.indexOf("距離");
-        const idxRaceName = headers.indexOf("レース名");
-        const idxLimit = headers.indexOf("限定");
-
-        const parsed = [];
-        for (let i = 1; i < lines.length; i++) {
-          const cols = parseCSVLine(lines[i]);
-          const rNoH = normalizeRaceId(cols[idxRaceNoHorse]);
-          const rFull = normalizeRaceId(cols[idxRaceFull]);
-          const rPrev = normalizeRaceId(cols[idxPrevRace]);
-          const dRaw = rNoH.slice(0, 8);
-          const vCode = rNoH.slice(8, 10);
-          const rNumRaw = rNoH.slice(14, 16);
-
-          const condText = formatRaceCondition(
-            idxCond !== -1 ? cols[idxCond] : "",
-            idxDist !== -1 ? cols[idxDist] : "",
-            idxRaceName !== -1 ? cols[idxRaceName] : "",
-            idxLimit !== -1 ? cols[idxLimit] : ""
-          );
-
-          const prevDateRaw = rPrev.slice(0, 8);
-          const prevDateStr = fmtDate(prevDateRaw);
-          const prevRankRaw = idxPrevRank !== -1 ? (cols[idxPrevRank] || "").trim() : "";
-
-          parsed.push({
-            dateRaw: dRaw,
-            dateStr: fmtDate(dRaw),
-            venue: VENUE_MAP[vCode] || vCode,
-            raceLabel: /^\d+$/.test(rNumRaw) ? `${parseInt(rNumRaw, 10)}R` : rNumRaw,
-            horseNo: rFull.slice(16, 18),
-            horseName: formatHorseWithAge(
-              idxHorseName !== -1 ? cols[idxHorseName] : "",
-              idxAge !== -1 ? cols[idxAge] : ""
-            ),
-            trainerName: idxTrainer !== -1 ? formatTrainer(cols[idxTrainer]) : "-",
-            prevDateRaw,
-            prevDateStr,
-            prevRank: prevDateStr ? (prevRankRaw || "-") : "-",
-            rank: (cols[idxRank] || "").trim(),
-            errCode: (cols[idxErr] || "").trim(),
-            condText
-          });
-        }
-        setsuMap = buildSetsuMap(parsed.map(r => r.dateRaw));
-        rowsData = parsed.map(r => {
-          const curS = setsuMap[r.dateRaw];
-          const prevS = setsuMap[r.prevDateRaw];
-          const diffS = (curS && prevS) ? (curS - prevS - 1) : null;
-          return { ...r, curSetsu: curS || "", prevSetsu: prevS || "", diffSetsu: diffS };
-        });
-        initDateSelect();
-      };
+      reader.onload = (ev) => applyCsvText(ev.target.result, file.name);
       reader.readAsText(file, "shift_jis");
     });
 
@@ -331,7 +451,7 @@
       document.getElementById("cntAll").textContent = `${list.length} 頭`;
       document.getElementById("cntRan").textContent = `${ran} 頭`;
       document.getElementById("avgSetsu").textContent = avg;
-      document.getElementById("summary").style.display = "flex";
+      document.getElementById("summary").style.display = "grid";
 
       const tbody = document.querySelector("#resultTable tbody");
       tbody.innerHTML = list.map(x => `
@@ -345,8 +465,12 @@
           <td>${x.prevRank}</td>
         </tr>
       `).join("");
-      document.getElementById("resultTable").style.display = "table";
+      document.getElementById("tableWrap").style.display = "block";
     }
+
+    window.addEventListener("DOMContentLoaded", () => {
+      loadCsvFromServer(CSV_URL);
+    });
   </script>
 </body>
 </html>
